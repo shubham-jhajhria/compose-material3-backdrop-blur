@@ -221,6 +221,7 @@ internal class IosComposeSceneLayer(
         focusedViewsList = null
         interactionView.removeFromSuperview()
         interactionView.dispose()
+        mediator.dispose()
         layerJob.cancel()
         invalidateLayout = {}
         invalidateDraw = {}

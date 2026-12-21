@@ -20,7 +20,6 @@ import androidx.collection.IntIntPair
 import androidx.compose.ui.uikit.utils.CMPDrawable
 import androidx.compose.ui.uikit.utils.CMPMetalLayer
 import androidx.compose.ui.util.trace
-import androidx.compose.ui.viewinterop.InteropSyncAction
 import androidx.compose.ui.viewinterop.InteropSyncTransaction
 import kotlin.math.roundToInt
 import kotlinx.cinterop.BetaInteropApi
@@ -28,17 +27,14 @@ import kotlinx.cinterop.autoreleasepool
 import kotlinx.cinterop.objcPtr
 import kotlinx.cinterop.rawValue
 import kotlinx.cinterop.useContents
-import org.jetbrains.skia.BackendRenderTarget
 import org.jetbrains.skia.Canvas
-import org.jetbrains.skia.ColorSpace
-import org.jetbrains.skia.DirectContext
 import org.jetbrains.skia.Picture
 import org.jetbrains.skia.PictureRecorder
-import org.jetbrains.skia.PixelGeometry
 import org.jetbrains.skia.Surface
-import org.jetbrains.skia.SurfaceColorFormat
-import org.jetbrains.skia.SurfaceOrigin
-import org.jetbrains.skia.SurfaceProps
+import org.jetbrains.skia.gpu.GpuContext
+import org.jetbrains.skia.gpu.makeMetalContext
+import org.jetbrains.skia.gpu.makeMetalTexture
+import org.jetbrains.skiko.ExperimentalSkikoApi
 import platform.Foundation.NSLock
 import platform.Foundation.NSThread
 import platform.IOSurface.IOSurfaceGetHeight
@@ -70,7 +66,9 @@ internal class SurfaceMetalRedrawer(
     private val device = metalLayer.device as? MTLDeviceProtocol
         ?: throw IllegalStateException("MetalRedrawer requires MTLDevice")
     private val queue = getCachedCommandQueue(device)
-    private val context = DirectContext.makeMetal(device.objcPtr(), queue.objcPtr())
+    // Created for the first frame, and again after releaseRenderingResources closed it.
+    @OptIn(ExperimentalSkikoApi::class)
+    private var context: GpuContext? = null
     private val pictureRecorder = PictureRecorder()
     private val transactionQueue = InteropTransactionQueue()
 
@@ -78,8 +76,8 @@ internal class SurfaceMetalRedrawer(
     // A guard flag to have proper assertion when draw() method is called recursively.
     private var isDrawRecursiveCall = false
 
-    private var latestFrame = 0
-    private var latestPresentedFrame = 0
+    private var latestRequestedFrameId = 0
+    private var highestResolvedFrameId = 0
 
     /**
      * Important! Thread safety instructions.
@@ -104,7 +102,7 @@ internal class SurfaceMetalRedrawer(
     override var isForcedToPresentWithTransactionEveryFrame: Boolean = false
 
     override val hasInvalidations: Boolean
-        get() = latestPresentedFrame < latestFrame
+        get() = highestResolvedFrameId < latestRequestedFrameId
 
     /**
      * True if Metal layer can be opaque. In this case if no interop views are present, Metal
@@ -153,6 +151,18 @@ internal class SurfaceMetalRedrawer(
         disposeDrawableAssociatedResources(metalLayer.drawablesGeneration.toInt())
     }
 
+    /**
+     * Drains the drawables and closes the Skia context, which keeps GPU memory (offscreen layer
+     * textures, glyph atlases) for as long as it lives. The next frame creates a new context.
+     */
+    @OptIn(ExperimentalSkikoApi::class)
+    fun releaseRenderingResources() {
+        drainSkiaSurfaces()
+        context?.close()
+        context = null
+    }
+
+    @OptIn(ExperimentalSkikoApi::class)
     override fun dispose() {
         check(!isDisposed) { "MetalRedrawer.dispose() was called more than once" }
         isDisposed = true
@@ -166,7 +176,8 @@ internal class SurfaceMetalRedrawer(
         awaitRenderingQueueTasksCompletion()
         disposeDrawableAssociatedResources(null)
         pictureRecorder.close()
-        context.close()
+        context?.close()
+        context = null
     }
 
     private fun awaitRenderingQueueTasksCompletion() {
@@ -175,7 +186,13 @@ internal class SurfaceMetalRedrawer(
         // Remove the currently scheduled frame, if any
         submitNextFrameForRenderLoop(null)
 
+        metalLayer.disableDrawableAcquisitionRetries = true
         dispatch_sync(renderingQueue) {}
+        metalLayer.disableDrawableAcquisitionRetries = false
+
+        // The render queue can intentionally drop an active frame while retries are disabled.
+        // Such a frame is canceled by this barrier and must not keep the redrawer invalid.
+        highestResolvedFrameId = maxOf(highestResolvedFrameId, latestRequestedFrameId)
     }
 
     override fun awaitRenderingCompletion() {
@@ -193,7 +210,6 @@ internal class SurfaceMetalRedrawer(
      * @param waitUntilCompletion if `true`, the method will block the thread until the frame is
      * presented on the screen. If false, the method will just dispatch GPU workload and return.
      */
-    @OptIn(BetaInteropApi::class)
     override fun render(waitUntilCompletion: Boolean) =
         trace("SurfaceMetalRedrawer:draw") {
             check(NSThread.isMainThread) { "MetalRedrawer.draw() must be called on main thread" }
@@ -229,19 +245,25 @@ internal class SurfaceMetalRedrawer(
                 val transaction = retrieveInteropTransaction()
                 isInteropActive = transaction.isInteropActive
                 val index = transactionQueue.scheduleTransaction(transaction)
-                val frameId = ++latestFrame
 
+                if (waitUntilCompletion) {
+                    // The barrier resolves only frames requested before this synchronous frame.
+                    awaitRenderingQueueTasksCompletion()
+                }
+
+                val frameId = ++latestRequestedFrameId
                 val frame = Frame(
                     picture = picture,
                     onDisplay = {
-                        transactionQueue.performScheduledTransactions(index)
-                        latestPresentedFrame = maxOf(latestPresentedFrame, frameId)
+                        if (!isDisposed) {
+                            transactionQueue.performScheduledTransactions(index)
+                            highestResolvedFrameId = maxOf(highestResolvedFrameId, frameId)
+                        }
                     },
                     waitUntilCompletion = waitUntilCompletion
                 )
 
                 if (waitUntilCompletion) {
-                    awaitRenderingQueueTasksCompletion()
                     renderAndPresentFrame(frame)
                 } else {
                     if (submitNextFrameForRenderLoop(frame)) {
@@ -325,28 +347,25 @@ internal class SurfaceMetalRedrawer(
         }
     }
 
+    @OptIn(ExperimentalSkikoApi::class)
     private fun getSkiaSurface(drawable: CMPDrawable): Surface? {
         (drawable.associatedSkiaSurface as? Surface)
             ?.takeIf { !it.isClosed }
             ?.let { return it }
 
-        val renderTarget = BackendRenderTarget.makeMetal(
+        val context = context
+            ?: makeMetalContext(device.objcPtr(), queue.objcPtr()).also { this.context = it }
+
+        val texture = makeMetalTexture(
             width = IOSurfaceGetWidth(drawable.surface).toInt(),
             height = IOSurfaceGetHeight(drawable.surface).toInt(),
             texturePtr = drawable.drawableTexture().rawValue,
         )
 
-        val surface = Surface.makeFromBackendRenderTarget(
-            context,
-            renderTarget,
-            SurfaceOrigin.TOP_LEFT,
-            SurfaceColorFormat.BGRA_8888,
-            ColorSpace.sRGB,
-            SurfaceProps(pixelGeometry = PixelGeometry.UNKNOWN)
-        )
+        val surface = context.makeSurface(texture)
 
         if (surface == null) {
-            renderTarget.close()
+            texture.close()
             return null
         }
 
@@ -354,7 +373,7 @@ internal class SurfaceMetalRedrawer(
 
         activeDrawableAssociatedResourcesDisposes.add {
             surface.close()
-            renderTarget.close()
+            texture.close()
         }
 
         return surface
@@ -372,6 +391,7 @@ internal class SurfaceMetalRedrawer(
         }
     }
 
+    @OptIn(ExperimentalSkikoApi::class)
     private fun renderAndPresentFrame(frame: Frame) {
         disposeDrawableAssociatedResources(generation = metalLayer.drawablesGeneration.toInt())
 
@@ -394,7 +414,7 @@ internal class SurfaceMetalRedrawer(
 
         surface.canvas.drawPicture(frame.picture)
         frame.dispose()
-        surface.flushAndSubmit()
+        context?.submit()
 
         val commandBuffer = queue.commandBuffer()
         if (commandBuffer == null) {

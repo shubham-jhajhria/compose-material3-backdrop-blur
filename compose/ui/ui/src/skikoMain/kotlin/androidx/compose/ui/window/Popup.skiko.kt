@@ -19,7 +19,6 @@ package androidx.compose.ui.window
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.currentCompositeKeyHashCode
@@ -37,7 +36,7 @@ import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.layout.EmptyLayout
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalPlatformWindowInsets
@@ -407,7 +406,6 @@ fun Popup(
  * If you return false, the key event will be sent to this [onKeyEvent]'s parent.
  * @param content The content to be displayed inside the popup.
  */
-@OptIn(InternalComposeApi::class)
 @Composable
 fun Popup(
     popupPositionProvider: PopupPositionProvider,
@@ -416,6 +414,31 @@ fun Popup(
     onPreviewKeyEvent: ((KeyEvent) -> Boolean)? = null,
     onKeyEvent: ((KeyEvent) -> Boolean)? = null,
     content: @Composable () -> Unit
+) {
+    val layer = rememberComposeSceneLayer(
+        focusable = properties.focusable,
+        consumePointerInputOutside = properties.consumePointerInputOutside,
+    )
+    PopupWithLayer(
+        layer = layer,
+        popupPositionProvider = popupPositionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = properties,
+        onPreviewKeyEvent = onPreviewKeyEvent,
+        onKeyEvent = onKeyEvent,
+        content = content,
+    )
+}
+
+@Composable
+internal fun PopupWithLayer(
+    layer: ComposeSceneLayer,
+    popupPositionProvider: PopupPositionProvider,
+    onDismissRequest: (() -> Unit)?,
+    properties: PopupProperties,
+    onPreviewKeyEvent: ((KeyEvent) -> Boolean)?,
+    onKeyEvent: ((KeyEvent) -> Boolean)?,
+    content: @Composable () -> Unit,
 ) {
     val currentOnDismissRequest by rememberUpdatedState(onDismissRequest)
     val currentOnKeyEvent by rememberUpdatedState(onKeyEvent)
@@ -452,6 +475,7 @@ fun Popup(
         null
     }
     PopupLayout(
+        layer = layer,
         popupPositionProvider = popupPositionProvider,
         properties = properties,
         modifier = Modifier.semantics { popup() },
@@ -464,6 +488,7 @@ fun Popup(
 
 @Composable
 private fun PopupLayout(
+    layer: ComposeSceneLayer,
     popupPositionProvider: PopupPositionProvider,
     properties: PopupProperties,
     modifier: Modifier,
@@ -475,12 +500,8 @@ private fun PopupLayout(
     // Use a MutableState directly to avoid recomposing when the value changes
     val parentBoundsInWindow: MutableState<IntRect?> = remember { mutableStateOf(null) }
     var canCalculatePosition by remember { mutableStateOf(false) }
-    EmptyLayout(Modifier.onPlaced { childCoordinates ->
-        // For a layer in the same scene, this runs before its popup measure policy calculates a
-        // position, so the policy observes the parent bounds in the first frame.
+    EmptyLayout(Modifier.onGloballyPositioned { childCoordinates ->
         childCoordinates.parentCoordinates?.let {
-            // Nodes which read layout coordinates (including, e.g., positionInWindow) in
-            // layout/placement get invalidated when these coordinates change
             val layoutPosition = it.positionInWindow().round()
             val layoutSize = it.size
             parentBoundsInWindow.value = IntRect(layoutPosition, layoutSize)
@@ -489,10 +510,6 @@ private fun PopupLayout(
     })
 
     val currentContent by rememberUpdatedState(content)
-    val layer = rememberComposeSceneLayer(
-        focusable = properties.focusable,
-        consumePointerInputOutside = properties.consumePointerInputOutside,
-    )
     layer.setKeyEventListener(onPreviewKeyEvent, onKeyEvent)
     layer.setOutsidePointerEventListener(onOutsidePointerEvent)
     layer.Content {
@@ -523,7 +540,7 @@ private fun PopupLayout(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(layer) {
         onDispose {
             layer.close()
         }

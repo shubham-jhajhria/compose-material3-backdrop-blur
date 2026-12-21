@@ -147,14 +147,14 @@ internal class ComposeContainer(
     )
     val hasInteropViews: Boolean get() = mediator?.hasInteropViews ?: false
 
-    private var measureAndLayoutMutex = 0
-
     private val focusedViewsList = FocusedViewsList()
 
     private val canvasHolder = SkiaCanvasHolder()
 
     val currentLifecycleState: Lifecycle.State get() =
         architectureComponentsOwner.lifecycle.currentState
+
+    private var isAppearanceTransitionInProgress: Boolean? = null
 
     init {
         view.onSizeThatFits = sceneSizing::sizeThatFits
@@ -182,27 +182,26 @@ internal class ComposeContainer(
 
     fun hasInvalidations(): Boolean {
         return view.hasInvalidations || mediator?.hasInvalidations == true ||
-            layersHolder?.layersViewController?.hasInvalidations == true
-    }
-
-    // Used to filter out unexpected layout calls that may happen outside the standard layout-draw paths.
-    private fun skippingMeasureAndLayout(actions: () -> Unit = {}) {
-        measureAndLayoutMutex++
-        actions()
-        measureAndLayoutMutex--
+            layersHolder?.layersViewController?.hasInvalidations == true ||
+            focusedViewsList.hasScheduledTasks ||
+            isAppearanceTransitionInProgress == true
     }
 
     private fun onLayoutSubviews(frameChoreographer: FrameChoreographer) {
-        if (measureAndLayoutMutex > 0) {
-            frameChoreographer.requestFrame()
-            return
-        }
-        windowContext.updateWindowContainerSize()
+        frameChoreographer.runNonReentrantOrDispatch(
+            task = {
+                windowContext.updateWindowContainerSize()
 
-        mediator?.updateKeyboardOverlap()
-        mediator?.requestMeasureAndLayout {
-            sceneSizing.onLayout()
-        }
+                mediator?.updateKeyboardOverlap()
+                mediator?.requestMeasureAndLayout {
+                    sceneSizing.onLayout()
+                }
+            },
+            dispatchedTask = {
+                layoutInvalidationHandler?.invalidateLayoutIfNeeded()
+                frameChoreographer.requestFrame()
+            }
+        )
     }
 
     private fun onTraitCollectionDidChange() {
@@ -224,6 +223,9 @@ internal class ComposeContainer(
     fun updateInterfaceOrientationState() = mediaScope.updateInterfaceOrientationState()
 
     fun sceneDidAppear() {
+        if (isAppearanceTransitionInProgress == true) {
+            isAppearanceTransitionInProgress = false
+        }
         mediator?.sceneDidAppear()
 
         // Because the container view can change during the modal transition animation,
@@ -242,7 +244,10 @@ internal class ComposeContainer(
 
     fun updateUserInterfaceStyle(style: UIUserInterfaceStyle) = mediaScope.updateUserInterfaceStyle(style)
 
- fun initializeComposeScene() {
+    fun initializeComposeScene() {
+        if (isAppearanceTransitionInProgress == null) {
+            isAppearanceTransitionInProgress = true
+        }
         sceneJob = Job()
         val frameChoreographer = view.window
             ?.let(FrameChoreographer::choreographerForWindow)
@@ -377,6 +382,7 @@ internal class ComposeContainer(
     }
 
     fun disposeComposeScene() {
+        isAppearanceTransitionInProgress = null
         if (mediator == null) return
 
         // Store the current state in the local savedState property. It is used to
@@ -418,8 +424,10 @@ internal class ComposeContainer(
                 val layer = IosComposeSceneLayer(
                     frameChoreographer = frameChoreographer,
                     onClosed = {
-                        layersHolder.getLayersViewController().detach(it)
-                        onFocusConditionsChanged()
+                        frameChoreographer.runNonReentrantOrDispatch {
+                            layersHolder.getLayersViewController().detach(it)
+                            onFocusConditionsChanged()
+                        }
                     },
                     createComposeSceneContext = {
                         createComposeSceneContext(
@@ -447,13 +455,13 @@ internal class ComposeContainer(
                 )
 
                 layer.rootForTestListener = rootForTestListener
-                skippingMeasureAndLayout {
+                frameChoreographer.runNonReentrantOrDispatch {
                     // Attaching a new layer may cause unwanted layout call for ComposeContainerView
                     // beside the default layout and rendering path.
                     layersHolder.getLayersViewController().attach(layer)
+                    onFontScaleChanged(fontScaleProvider.fontScale)
+                    onFocusConditionsChanged()
                 }
-                onFontScaleChanged(fontScaleProvider.fontScale)
-                onFocusConditionsChanged()
 
                 return layer
             }

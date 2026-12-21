@@ -20,7 +20,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionContext
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.currentCompositeKeyHashCode
@@ -28,14 +27,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCompositionContext
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ComposeUiFlags
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.animation.durationScale
 import androidx.compose.ui.animation.easeOutTimingFunction
 import androidx.compose.ui.animation.withAnimationProgress
 import androidx.compose.ui.draw.drawBehind
@@ -56,9 +54,12 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.PlatformInsets
 import androidx.compose.ui.platform.exclude
 import androidx.compose.ui.platform.union
+import androidx.compose.ui.scene.ComposeSceneContext
 import androidx.compose.ui.scene.ComposeSceneLayer
 import androidx.compose.ui.scene.Content
+import androidx.compose.ui.scene.LocalComposeSceneContext
 import androidx.compose.ui.scene.rememberComposeSceneLayer
+import androidx.compose.ui.scene.requireCurrent
 import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -66,11 +67,8 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.center
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
-import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 
 /**
  * The default scrim opacity.
@@ -102,6 +100,8 @@ private const val AnimatedLayerDisappearanceDuration = 0.1
  * @property animateTransition Whether to animate the appearance and disappearance of the dialog.
  */
 @Immutable
+// TODO: https://youtrack.jetbrains.com/issue/CMP-11128 Stabilize or deprecate DialogProperties.animateTransition
+// Keep this API binary compatible: it is used by published Material3 versions
 actual class DialogProperties @ExperimentalComposeUiApi constructor(
     actual val dismissOnBackPress: Boolean = true,
     actual val dismissOnClickOutside: Boolean = true,
@@ -187,7 +187,6 @@ actual class DialogProperties @ExperimentalComposeUiApi constructor(
     }
 }
 
-@OptIn(InternalComposeApi::class)
 @Composable
 actual fun Dialog(
     onDismissRequest: () -> Unit,
@@ -247,9 +246,11 @@ private fun DialogLayout(
     val parentCompositionContext = rememberCompositionContext()
     val graphicsContext = LocalGraphicsContext.current
 
+    val sceneContext = LocalComposeSceneContext.requireCurrent()
     val animator = remember {
         DialogAppearanceController(
             layer = layer,
+            sceneContext = sceneContext,
             parentCompositionContext = parentCompositionContext,
             graphicsContext = graphicsContext,
             properties = properties,
@@ -258,16 +259,14 @@ private fun DialogLayout(
 
     animator.properties = properties
 
-    // The layer content must keep the same identity for the dialog's whole lifetime:
-    // ComposeSceneLayer.Content keys on it, so a new lambda would replace the composition
-    // (restarting all state inside the dialog) and the scope captured for dispose below would
-    // belong to the replaced composition, so the dialog would never be closed.
-    val layerScopeHolder = remember { DialogLayerScopeHolder() }
-    val layerContent = remember(layer, animator, layerScopeHolder) {
+    // Matches the Android Dialog: the content is installed once and reads its parameters through
+    // State, so recomposing the Dialog never replaces the dialog composition, and leaving the
+    // composition disposes the dialog content synchronously (the exit animation runs on a
+    // snapshot in a separate layer).
+    val layerContent = remember(layer, animator) {
         dialogLayerContent(
             layer = layer,
             animator = animator,
-            layerScopeHolder = layerScopeHolder,
             properties = currentProperties,
             modifier = currentModifier,
             content = currentContent,
@@ -275,30 +274,20 @@ private fun DialogLayout(
     }
     layer.Content(parentCompositionContext, layerContent)
 
-    DisposableEffect(Unit) {
+    DisposableEffect(animator) {
         onDispose {
-            if (layerScopeHolder.scope?.isActive == true) {
-                animator.hideDialog()
-            } else {
-                animator.close()
-            }
+            animator.dismiss()
         }
     }
-}
-
-private class DialogLayerScopeHolder {
-    var scope: CoroutineScope? = null
 }
 
 private fun dialogLayerContent(
     layer: ComposeSceneLayer,
     animator: DialogAppearanceController,
-    layerScopeHolder: DialogLayerScopeHolder,
     properties: State<DialogProperties>,
     modifier: State<Modifier>,
     content: State<@Composable () -> Unit>,
 ): @Composable () -> Unit = {
-    layerScopeHolder.scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         animator.onDialogShown()
     }
@@ -325,6 +314,7 @@ private fun dialogLayerContent(
 
 private class DialogAppearanceController(
     private val layer: ComposeSceneLayer,
+    private val sceneContext: ComposeSceneContext,
     private val parentCompositionContext: CompositionContext,
     private val graphicsContext: GraphicsContext,
     properties: DialogProperties,
@@ -356,60 +346,73 @@ private class DialogAppearanceController(
         layer.backdropBlurRadius = properties.blurBehindRadius
     }
 
-    private var isClosed = false
+    private var isDismissed = false
 
-    fun hideDialog() {
-        if (properties.animateTransition) {
-            hideDialogWithAnimation()
+    fun dismiss() {
+        if (isDismissed) return
+        isDismissed = true
+        val initialProgress = Snapshot.withoutReadObservation { appearanceProgress }
+        if (properties.animateTransition && initialProgress > 0f) {
+            showExitAnimation(initialProgress)
         } else {
-            close()
+            graphicsContext.releaseGraphicsLayer(graphicsLayer)
         }
-    }
-
-    fun close() {
-        if (isClosed) return
-        isClosed = true
-        graphicsContext.releaseGraphicsLayer(graphicsLayer)
         layer.close()
     }
 
-    fun hideDialogWithAnimation() {
-        layer.setContent(parentCompositionContext) {
+    private fun showExitAnimation(initialProgress: Float) {
+        val exitLayer = sceneContext.createLayer(
+            density = layer.density,
+            layoutDirection = layer.layoutDirection,
+            focusable = false,
+            consumePointerInputOutside = false,
+        )
+        exitLayer.compositionLocalContext = layer.compositionLocalContext
+        exitLayer.scrimColor = layer.scrimColor
+        exitLayer.backdropBlurRadius = properties.blurBehindRadius
+        exitLayer.setContent(parentCompositionContext) {
+            var progress by remember { mutableFloatStateOf(initialProgress) }
             val containerSize = LocalWindowInfo.current.containerSize
             val measurePolicy = rememberDialogMeasurePolicy(
-                layer = layer,
+                layer = exitLayer,
                 properties = properties,
                 containerSize = containerSize
             )
 
             Layout(
                 modifier = Modifier.drawBehind {
-                    graphicsLayer.applyAnimationProgress(appearanceProgress, density)
+                    graphicsLayer.applyAnimationProgress(progress, density)
                     drawLayer(graphicsLayer)
                 },
                 measurePolicy = measurePolicy
             )
             LaunchedEffect(Unit) {
-                val durationScale = currentCoroutineContext().durationScale()
-                val initialProgress = appearanceProgress
-                val duration = durationScale * initialProgress * AnimatedLayerDisappearanceDuration
-                withAnimationProgress(
-                    duration = duration.seconds,
-                    timingFunction = ::easeOutTimingFunction
-                ) { progress ->
-                    val reversedProgress = (1f - progress) * initialProgress
-                    appearanceProgress = reversedProgress
-                    updateScrimLayerColor(reversedProgress)
+                try {
+                    val durationScale = currentCoroutineContext().durationScale()
+                    val duration =
+                        durationScale * initialProgress * AnimatedLayerDisappearanceDuration
+                    withAnimationProgress(
+                        duration = duration.seconds,
+                        timingFunction = ::easeOutTimingFunction
+                    ) { animationProgress ->
+                        val reversedProgress = (1f - animationProgress) * initialProgress
+                        progress = reversedProgress
+                        exitLayer.scrimColor = scrimColor(reversedProgress)
+                    }
+                } finally {
+                    graphicsContext.releaseGraphicsLayer(graphicsLayer)
                 }
-                close()
+                exitLayer.close()
             }
         }
     }
 
     private fun updateScrimLayerColor(progress: Float) {
-        layer.scrimColor =
-            properties.scrimColor.copy(properties.scrimColor.alpha * contentAlpha(progress))
+        layer.scrimColor = scrimColor(progress)
     }
+
+    private fun scrimColor(progress: Float): Color =
+        properties.scrimColor.copy(properties.scrimColor.alpha * contentAlpha(progress))
 
     private fun contentAlpha(progress: Float): Float =
         AnimatedLayerInitialAlpha + (1f - AnimatedLayerInitialAlpha) * progress
@@ -479,7 +482,3 @@ internal fun getDialogScrimBlendMode(isWindowTransparent: Boolean) =
     } else {
         BlendMode.SrcOver
     }
-
-private fun CoroutineContext.durationScale(): Float {
-    return this[MotionDurationScale]?.scaleFactor ?: 1f
-}
