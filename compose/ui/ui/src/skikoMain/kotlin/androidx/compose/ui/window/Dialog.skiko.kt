@@ -22,6 +22,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.currentCompositeKeyHashCode
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -240,7 +241,9 @@ private fun DialogLayout(
 ) {
     val layer = rememberComposeSceneLayer(focusable = true)
     layer.setOutsidePointerEventListener(onOutsidePointerEvent)
-    val currentContent by rememberUpdatedState(content)
+    val currentContent = rememberUpdatedState(content)
+    val currentProperties = rememberUpdatedState(properties)
+    val currentModifier = rememberUpdatedState(modifier)
     val parentCompositionContext = rememberCompositionContext()
     val graphicsContext = LocalGraphicsContext.current
 
@@ -254,39 +257,69 @@ private fun DialogLayout(
     }
 
     animator.properties = properties
-    var layerScope: CoroutineScope? = null
 
-    layer.Content(parentCompositionContext) {
-        layerScope = rememberCoroutineScope()
-        LaunchedEffect(Unit) {
-            animator.onDialogShown()
-        }
-
-        val containerSize = LocalWindowInfo.current.containerSize
-        val measurePolicy = rememberDialogMeasurePolicy(
+    // The layer content must keep the same identity for the dialog's whole lifetime:
+    // ComposeSceneLayer.Content keys on it, so a new lambda would replace the composition
+    // (restarting all state inside the dialog) and the scope captured for dispose below would
+    // belong to the replaced composition, so the dialog would never be closed.
+    val layerScopeHolder = remember { DialogLayerScopeHolder() }
+    val layerContent = remember(layer, animator, layerScopeHolder) {
+        dialogLayerContent(
             layer = layer,
-            properties = properties,
-            containerSize = containerSize
+            animator = animator,
+            layerScopeHolder = layerScopeHolder,
+            properties = currentProperties,
+            modifier = currentModifier,
+            content = currentContent,
         )
-
-        LocalPlatformWindowInsets.current.exclude(
-            safeInsets = properties.usePlatformInsets,
-            ime = properties.useSoftwareKeyboardInset
-        ) {
-            Layout(
-                content = currentContent,
-                modifier = animator.modifier.then(modifier),
-                measurePolicy = measurePolicy
-            )
-        }
     }
+    layer.Content(parentCompositionContext, layerContent)
 
     DisposableEffect(Unit) {
         onDispose {
-            if (layerScope?.isActive == true) {
+            if (layerScopeHolder.scope?.isActive == true) {
                 animator.hideDialog()
+            } else {
+                animator.close()
             }
         }
+    }
+}
+
+private class DialogLayerScopeHolder {
+    var scope: CoroutineScope? = null
+}
+
+private fun dialogLayerContent(
+    layer: ComposeSceneLayer,
+    animator: DialogAppearanceController,
+    layerScopeHolder: DialogLayerScopeHolder,
+    properties: State<DialogProperties>,
+    modifier: State<Modifier>,
+    content: State<@Composable () -> Unit>,
+): @Composable () -> Unit = {
+    layerScopeHolder.scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        animator.onDialogShown()
+    }
+
+    val dialogProperties = properties.value
+    val containerSize = LocalWindowInfo.current.containerSize
+    val measurePolicy = rememberDialogMeasurePolicy(
+        layer = layer,
+        properties = dialogProperties,
+        containerSize = containerSize
+    )
+
+    LocalPlatformWindowInsets.current.exclude(
+        safeInsets = dialogProperties.usePlatformInsets,
+        ime = dialogProperties.useSoftwareKeyboardInset
+    ) {
+        Layout(
+            content = content.value,
+            modifier = animator.modifier.then(modifier.value),
+            measurePolicy = measurePolicy
+        )
     }
 }
 
@@ -323,12 +356,21 @@ private class DialogAppearanceController(
         layer.backdropBlurRadius = properties.blurBehindRadius
     }
 
+    private var isClosed = false
+
     fun hideDialog() {
         if (properties.animateTransition) {
             hideDialogWithAnimation()
         } else {
-            layer.close()
+            close()
         }
+    }
+
+    fun close() {
+        if (isClosed) return
+        isClosed = true
+        graphicsContext.releaseGraphicsLayer(graphicsLayer)
+        layer.close()
     }
 
     fun hideDialogWithAnimation() {
@@ -359,8 +401,7 @@ private class DialogAppearanceController(
                     appearanceProgress = reversedProgress
                     updateScrimLayerColor(reversedProgress)
                 }
-                graphicsContext.releaseGraphicsLayer(graphicsLayer)
-                layer.close()
+                close()
             }
         }
     }
