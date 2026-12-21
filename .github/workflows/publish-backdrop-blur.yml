@@ -27,6 +27,34 @@ jobs:
           XCODE_XCCONFIG_FILE: ${{ runner.temp }}/compose-blur-build.xcconfig
         run: |
           ./gradlew :mpp:publishComposeJbToMavenLocal \
+            :compose:animation:animation-core:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:animation:animation-graphics:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:animation:animation:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:foundation:foundation-layout:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:foundation:foundation:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:material3:material3-adaptive-navigation-suite:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:material3:material3-ripple:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:material3:material3-window-size-class:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:material3:material3:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:material:material-navigation:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:material:material-ripple:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:material:material:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:runtime:runtime-saveable:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:runtime:runtime:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-backhandler:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-geometry:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-graphics:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-skiko:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-test-junit4:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-test:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-text:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-tooling-data:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-tooling-preview:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-tooling:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-uikit:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-unit:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui-util:publishKotlinMultiplatformPublicationToMavenLocal \
+            :compose:ui:ui:publishKotlinMultiplatformPublicationToMavenLocal \
             -Pcompose.platforms=ios,android \
             -Pjetbrains.publication.libraries=COMPOSE,COMPOSE_MATERIAL3 \
             -Pjetbrains.publication.version.COMPOSE=9999.0.18-SNAPSHOT \
@@ -34,10 +62,15 @@ jobs:
             -Dmaven.repo.local="$RUNNER_TEMP/compose-maven" \
             --no-configuration-cache \
             -Dorg.gradle.configureondemand=false \
-            --parallel --max-workers=6 --console=plain --continue
+            --parallel --max-workers=6 --console=plain
           mkdir -p "$RUNNER_TEMP/pages/maven"
           cp -R "$RUNNER_TEMP/compose-maven/." "$RUNNER_TEMP/pages/maven/"
           touch "$RUNNER_TEMP/pages/.nojekyll"
+          for module in ui/ui runtime/runtime foundation/foundation material3/material3 ui/ui-uikit ui/ui-tooling-preview; do
+            name="${module#*/}"
+            file="$RUNNER_TEMP/pages/maven/org/jetbrains/compose/$module/9999.0.18-SNAPSHOT/$name-9999.0.18-SNAPSHOT.module"
+            test -f "$file" || { echo "Missing $file"; exit 1; }
+          done
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
