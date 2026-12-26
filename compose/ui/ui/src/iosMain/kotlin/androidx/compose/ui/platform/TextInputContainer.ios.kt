@@ -47,12 +47,20 @@ interface TextInputContainer {
         )
         fun hideEditMenu()
 
+        /**
+         * Updates the actions offered by the native edit menu.
+         *
+         * @param canPaste evaluated each time UIKit asks whether [paste] is available. UIKit shows
+         * the menu on its own, so a value captured earlier may not match the current pasteboard.
+         * When `null`, [paste] is available whenever it is provided.
+         */
         fun updateNativeTextInputEditMenuState(
             copy: (() -> Unit)?,
             cut: (() -> Unit)?,
             paste: (() -> Unit)?,
             selectAll: (() -> Unit)?,
-            customActions: List<NativeTextInputContextMenuCustomAction>?
+            customActions: List<NativeTextInputContextMenuCustomAction>?,
+            canPaste: (() -> Boolean)? = null
         )
 
         fun updateNativeTextInputTintColor(color: Color?)
@@ -124,7 +132,8 @@ internal object EmptyTextInputContainer : TextInputContainer {
             cut: (() -> Unit)?,
             paste: (() -> Unit)?,
             selectAll: (() -> Unit)?,
-            customActions: List<NativeTextInputContextMenuCustomAction>?
+            customActions: List<NativeTextInputContextMenuCustomAction>?,
+            canPaste: (() -> Boolean)?
         ) = Unit
 
         override fun updateNativeTextInputTintColor(color: Color?) = Unit

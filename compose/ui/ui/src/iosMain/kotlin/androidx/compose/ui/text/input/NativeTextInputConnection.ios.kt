@@ -414,7 +414,8 @@ internal class NativeTextInputConnection(
         paste: (() -> Unit)?,
         cut: (() -> Unit)?,
         selectAll: (() -> Unit)?,
-        customActions: List<NativeTextInputContextMenuCustomAction>?
+        customActions: List<NativeTextInputContextMenuCustomAction>?,
+        canPaste: (() -> Boolean)?
     ) {
         textInputView.updateMenuActions(
             copy,
@@ -423,7 +424,8 @@ internal class NativeTextInputConnection(
             selectAll,
             customActions?.map { action ->
                 CMPEditMenuCustomAction(action.title, action.action)
-            } ?: emptyList()
+            } ?: emptyList(),
+            canPaste
         )
     }
 

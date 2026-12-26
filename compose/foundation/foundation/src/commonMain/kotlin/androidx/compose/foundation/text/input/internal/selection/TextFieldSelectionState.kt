@@ -141,7 +141,7 @@ internal class TextFieldSelectionState(
     private val toolbarRequester: ToolbarRequester,
     private val coroutineScope: CoroutineScope,
     internal val platformSelectionBehaviors: PlatformSelectionBehaviors?,
-    private var clipboard: Clipboard,
+    internal var clipboard: Clipboard,
 ) {
     // This field is updated from `TextFieldCoreModifier`.
     var isWindowAndTextFieldFocused: Boolean = false

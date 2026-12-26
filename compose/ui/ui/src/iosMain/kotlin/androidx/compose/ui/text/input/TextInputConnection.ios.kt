@@ -171,7 +171,8 @@ internal abstract class TextInputConnection(
         paste: (() -> Unit)?,
         cut: (() -> Unit)?,
         selectAll: (() -> Unit)?,
-        customActions: List<NativeTextInputContextMenuCustomAction>?
+        customActions: List<NativeTextInputContextMenuCustomAction>?,
+        canPaste: (() -> Boolean)?
     )
 
     /**

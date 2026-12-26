@@ -228,7 +228,8 @@ internal open class ComposeTextInputConnection(
         paste: (() -> Unit)?,
         cut: (() -> Unit)?,
         selectAll: (() -> Unit)?,
-        customActions: List<NativeTextInputContextMenuCustomAction>?
+        customActions: List<NativeTextInputContextMenuCustomAction>?,
+        canPaste: (() -> Boolean)?
     ) {
         textInputView.updateAvailableSystemActions(
             copyBlock = copy,

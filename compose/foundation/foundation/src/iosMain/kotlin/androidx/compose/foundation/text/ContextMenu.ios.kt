@@ -100,7 +100,9 @@ internal actual fun ContextMenuArea(
         val scope = rememberCoroutineScope()
         LegacyNativeEditMenuArea(
             holder = holder,
-            items = remember(manager, scope) { { manager.editMenuItems(scope) } },
+            items = remember(manager, scope) {
+                { usingNativeTextInput -> manager.editMenuItems(scope, usingNativeTextInput) }
+            },
             content = content
         )
     }
@@ -139,7 +141,9 @@ internal actual fun ContextMenuArea(
         val scope = rememberCoroutineScope()
         LegacyNativeEditMenuArea(
             holder = holder,
-            items = remember(selectionState, scope) { { selectionState.editMenuItems(scope) } },
+            items = remember(selectionState, scope) {
+                { usingNativeTextInput -> selectionState.editMenuItems(scope, usingNativeTextInput) }
+            },
             content = content
         )
     }
@@ -204,7 +208,7 @@ private fun ProvideNewContextMenuDefaultProviders(
 @Composable
 private fun LegacyNativeEditMenuArea(
     holder: () -> TextInputContainer.Holder?,
-    items: () -> ContextMenuItems,
+    items: (usingNativeTextInput: Boolean) -> ContextMenuItems,
     content: @Composable () -> Unit
 ) {
     Box(
@@ -212,13 +216,17 @@ private fun LegacyNativeEditMenuArea(
         propagateMinConstraints = true
     ) {
         LaunchedEffect(holder, items) {
-            snapshotFlow { holder() to items() }.collect { (holder, items) ->
+            snapshotFlow {
+                val currentHolder = holder()
+                currentHolder to items(currentHolder.isNativeTextInput)
+            }.collect { (holder, items) ->
                 holder?.updateNativeTextInputEditMenuState(
                     copy = items.copy,
                     cut = items.cut,
                     paste = items.paste,
                     selectAll = items.selectAll,
-                    customActions = items.customActions
+                    customActions = items.customActions,
+                    canPaste = items.canPaste
                 )
             }
         }
@@ -367,7 +375,8 @@ private class ContextMenuItems(
     val cut: (() -> Unit)?,
     val paste: (() -> Unit)?,
     val selectAll: (() -> Unit)?,
-    val customActions: List<NativeTextInputContextMenuCustomAction> = emptyList()
+    val customActions: List<NativeTextInputContextMenuCustomAction> = emptyList(),
+    val canPaste: (() -> Boolean)? = null
 )
 
 private val NoOpTextContextMenuSession = object : TextContextMenuSession {
@@ -415,7 +424,10 @@ private fun TextContextMenuData.toContextMenuItems(
  * The context menu items of a [BasicTextField] (with [TextFieldValue] argument) for
  * [ComposeFoundationFlags.isNewContextMenuEnabled] being `false`.
  */
-private fun TextFieldSelectionManager.editMenuItems(scope: CoroutineScope): ContextMenuItems {
+private fun TextFieldSelectionManager.editMenuItems(
+    scope: CoroutineScope,
+    usingNativeTextInput: Boolean
+): ContextMenuItems {
     fun action(isEnabled: Boolean, block: () -> Unit): (() -> Unit)? {
         if (!isEnabled) return null
         return {
@@ -424,11 +436,16 @@ private fun TextFieldSelectionManager.editMenuItems(scope: CoroutineScope): Cont
         }
     }
 
+    // UIKit shows the native menu on its own, so nothing refreshes the cached clipboard state
+    // beforehand. Always provide the action and check the pasteboard when UIKit asks for it.
+    val isPasteAvailable = if (usingNativeTextInput) isPasteAllowed() else canShowPasteMenuItem()
+
     return ContextMenuItems(
         copy = action(isCopyAllowed()) { copy(cancelSelection = false) },
         cut = action(canShowCutMenuItem()) { cut() },
-        paste = action(canShowPasteMenuItem()) { paste() },
-        selectAll = action(canShowSelectAllMenuItem()) { selectAll() }
+        paste = action(isPasteAvailable) { paste() },
+        selectAll = action(canShowSelectAllMenuItem()) { selectAll() },
+        canPaste = { clipboard?.nativeClipboard?.hasStrings == true }
     )
 }
 
@@ -436,7 +453,10 @@ private fun TextFieldSelectionManager.editMenuItems(scope: CoroutineScope): Cont
  * The context menu items of a [BasicTextField] (with [TextFieldState] argument) for
  * [ComposeFoundationFlags.isNewContextMenuEnabled] being `false`.
  */
-private fun TextFieldSelectionState.editMenuItems(scope: CoroutineScope): ContextMenuItems {
+private fun TextFieldSelectionState.editMenuItems(
+    scope: CoroutineScope,
+    usingNativeTextInput: Boolean
+): ContextMenuItems {
     fun action(isEnabled: Boolean, block: suspend () -> Unit): (() -> Unit)? {
         if (!isEnabled) return null
         return {
@@ -447,10 +467,22 @@ private fun TextFieldSelectionState.editMenuItems(scope: CoroutineScope): Contex
         }
     }
 
+    // UIKit shows the native menu on its own, so nothing refreshes the cached clipboard state
+    // beforehand. Always provide the action and check the pasteboard when UIKit asks for it.
+    val isPasteAvailable = if (usingNativeTextInput) isPasteAllowed() else canShowPasteMenuItem()
+
     return ContextMenuItems(
         copy = action(canShowCopyMenuItem()) { copy(cancelSelection = false) },
         cut = action(canShowCutMenuItem()) { cut() },
-        paste = action(canShowPasteMenuItem()) { paste() },
-        selectAll = action(canShowSelectAllMenuItem()) { selectAll() }
+        paste = action(isPasteAvailable) { paste() },
+        selectAll = action(canShowSelectAllMenuItem()) { selectAll() },
+        canPaste = { hasPasteableContent() }
     )
+}
+
+/** Reads the pasteboard directly, unlike [TextFieldSelectionState.canShowPasteMenuItem]. */
+private fun TextFieldSelectionState.hasPasteableContent(): Boolean {
+    val pasteboard = clipboard.nativeClipboard
+    return pasteboard.hasStrings ||
+        (receiveContentConfiguration?.invoke() != null && pasteboard.numberOfItems > 0)
 }

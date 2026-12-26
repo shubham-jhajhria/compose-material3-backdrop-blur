@@ -371,7 +371,8 @@ private class TextInputHolder(
         cut: (() -> Unit)?,
         paste: (() -> Unit)?,
         selectAll: (() -> Unit)?,
-        customActions: List<NativeTextInputContextMenuCustomAction>?
+        customActions: List<NativeTextInputContextMenuCustomAction>?,
+        canPaste: (() -> Boolean)?
     ) {
         connection.setAvailableEditMenuActions(
             copy = copy,
@@ -379,6 +380,7 @@ private class TextInputHolder(
             paste = paste,
             selectAll = selectAll,
             customActions = customActions,
+            canPaste = canPaste,
         )
     }
 

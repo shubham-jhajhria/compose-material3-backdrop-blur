@@ -658,6 +658,7 @@ internal class NativeTextInputView(
 
     private var onCopy: (() -> Unit)? = null
     private var onPaste: (() -> Unit)? = null
+    private var canPaste: (() -> Boolean)? = null
     private var onCut: (() -> Unit)? = null
     private var onSelectAll: (() -> Unit)? = null
     private var customActions: List<CMPEditMenuCustomAction> = emptyList()
@@ -692,7 +693,7 @@ internal class NativeTextInputView(
     override fun canPerformAction(action: COpaquePointer?, withSender: Any?): Boolean =
         when (NSStringFromSelector(action)) {
             "copy:" -> onCopy != null
-            "paste:" -> onPaste != null
+            "paste:" -> onPaste != null && canPaste?.invoke() != false
             "cut:" -> onCut != null
             "selectAll:" -> showSelectAndSelectAllMenus
             "select:" -> showSelectAndSelectAllMenus
@@ -705,7 +706,8 @@ internal class NativeTextInputView(
         paste: (() -> Unit)?,
         cut: (() -> Unit)?,
         selectAll: (() -> Unit)?,
-        customActions: List<CMPEditMenuCustomAction>
+        customActions: List<CMPEditMenuCustomAction>,
+        canPaste: (() -> Boolean)?
     ) {
         val availableActionsChanged = (onCopy != null) != (copy != null) ||
             (onPaste != null) != (paste != null) ||
@@ -715,6 +717,7 @@ internal class NativeTextInputView(
 
         onCopy = copy
         onPaste = paste
+        this.canPaste = canPaste
         onCut = cut
         onSelectAll = selectAll
         this.customActions = customActions
