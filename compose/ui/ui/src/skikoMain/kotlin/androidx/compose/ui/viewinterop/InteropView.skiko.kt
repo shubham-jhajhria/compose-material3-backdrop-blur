@@ -51,9 +51,22 @@ internal abstract class TypedInteropViewHolder<T : InteropView>(
     group,
     compositeKeyHashCode,
 ) {
+    private var releasableInteropView: T? = factory()
+
+    override fun getInteropView(): InteropView? = releasableInteropView
+
+    /**
+     * Drops the reference to the interop view, so a [LayoutNode] that outlives its composition
+     * doesn't keep the view in memory.
+     */
+    protected fun clearInteropView() {
+        releasableInteropView = null
+    }
+
     @Suppress("INAPPLICABLE_JVM_NAME")
     @get:JvmName("interopView")
-    override val interopView: T = factory()
+    override val interopView: T
+        get() = checkNotNull(releasableInteropView) { "Interop view is already released" }
 
     /**
      * A block containing the update logic for [T], to be forwarded to user.
@@ -63,7 +76,7 @@ internal abstract class TypedInteropViewHolder<T : InteropView>(
     var updateBlock: (T) -> Unit = NoOp
         set(value) {
             field = value
-            update = { interopView.apply(updateBlock) }
+            update = { releasableInteropView?.let(updateBlock) }
         }
 
     /**
@@ -74,7 +87,7 @@ internal abstract class TypedInteropViewHolder<T : InteropView>(
     var resetBlock: (T) -> Unit = NoOp
         set(value) {
             field = value
-            reset = { interopView.apply(resetBlock) }
+            reset = { releasableInteropView?.let(resetBlock) }
         }
 
     /**
@@ -85,7 +98,7 @@ internal abstract class TypedInteropViewHolder<T : InteropView>(
         set(value) {
             field = value
             release = {
-                interopView.apply(releaseBlock)
+                releasableInteropView?.let(releaseBlock)
             }
         }
 }

@@ -167,6 +167,15 @@ internal abstract class IosInteropElementHolder<T : InteropView>(
 
     }
 
+    override fun onRelease() {
+        unplace()
+        super.onRelease()
+        container.scheduleUpdate {
+            layout.detachUserComponent()
+            clearInteropView()
+        }
+    }
+
     override fun dispatchToView(pointerEvent: PointerEvent) {
         // No-op, we can't dispatch events to UIView or UIViewController directly, see
         // [InteractionUIView] logic

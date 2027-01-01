@@ -40,6 +40,8 @@ internal class IosInteropContainer(
     private var transaction = InteropMutableTransaction(isInteropActive = false)
     private var scheduledUpdatesCount = 0
 
+    private var isDisposed = false
+
     val hasInteropViews: Boolean get() = interopViews.isNotEmpty()
     val hasPendingUpdates: Boolean get() = transaction.hasPendingActions || scheduledUpdatesCount > 0
     val hasPendingViewUpdatesOnly: Boolean get() = transaction.hasPendingViewUpdatesOnly
@@ -58,7 +60,7 @@ internal class IosInteropContainer(
     }
 
     override fun contains(holder: InteropViewHolder): Boolean =
-        interopViews.contains(holder.interopView)
+        holder.getInteropView()?.let(interopViews::containsKey) ?: false
 
     override fun holderOfView(view: InteropView): InteropViewHolder? =
         interopViews[view]
@@ -73,6 +75,7 @@ internal class IosInteropContainer(
      * synchronized with rendering because scene will never be rendered again past that moment.
      */
     fun dispose() {
+        isDisposed = true
         requestRedraw = {}
         retrieveTransaction().performTransaction()
 
@@ -144,6 +147,12 @@ internal class IosInteropContainer(
     }
 
     override fun scheduleUpdate(action: () -> Unit) {
+        if (isDisposed) {
+            // No frame will be rendered anymore. Movable content is released after its scene is
+            // disposed, so its actions have to be performed immediately.
+            action()
+            return
+        }
         scheduledUpdatesCount++
         // Add lambda to a list of commands which will be executed later
         // in the same [CATransaction], when the next rendered Compose frame is presented.
@@ -155,6 +164,10 @@ internal class IosInteropContainer(
     }
 
     override fun scheduleUpdate(holder: InteropViewHolder) {
+        if (isDisposed) {
+            holder.update()
+            return
+        }
         scheduledUpdatesCount++
         transaction.scheduleViewUpdate(holder) {
             scheduledUpdatesCount--

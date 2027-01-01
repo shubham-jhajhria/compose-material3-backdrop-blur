@@ -61,8 +61,10 @@ import platform.UIKit.UIView
  */
 internal class InteropElementLayout(
     private val group: InteropWrappingView,
-    private val userComponent: UIView,
+    userComponent: UIView,
 ) {
+    private var userComponent: UIView? = userComponent
+
     /**
      * Frame-driven container that defines the "unclipped content bounds".
      * The [userComponent] is constrained to fill this host using Auto Layout.
@@ -117,6 +119,7 @@ internal class InteropElementLayout(
      *  - [userComponent] is Auto Layout–driven inside the host
      */
     fun attachUserComponent() {
+        val userComponent = userComponent ?: return
         if (userComponentHostView.superview != null) return
         if (userComponent.superview == userComponentHostView) return
 
@@ -139,6 +142,17 @@ internal class InteropElementLayout(
         )
     }
 
+    /**
+     * Removes [userComponent] from the hierarchy and drops the reference to it.
+     */
+    fun detachUserComponent() {
+        group.onDidMoveToWindow = {}
+        group.onSafeAreaInsetsChanged = {}
+        userComponentHostSafeAreaInsets = null
+        userComponent?.removeFromSuperview()
+        userComponent = null
+    }
+
     fun updateFrames(
         groupFrame: CValue<CGRect>?,
         userComponentFrame: CValue<CGRect>?,
@@ -149,6 +163,7 @@ internal class InteropElementLayout(
     }
 
     fun updateSafeAreaInsetsPolicy(policy: UIKitInteropSafeAreaInsetsPolicy) {
+        val userComponent = userComponent ?: return
         val currentSafeAreaInsets = userComponentHostSafeAreaInsets
         if (currentSafeAreaInsets == null) {
             userComponentHostSafeAreaInsets = UserComponentHostSafeAreaInsets(
